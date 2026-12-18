@@ -1,0 +1,35 @@
+{
+  "name": "ptpd",
+  "label": "Platinum/palladium (5% Na2, 4-5 drops per 8x10)",
+  "curve_version": "bs-v0",
+  "curve": {
+    "kind": "spline",
+    "apply_to": "positive",
+    "source": "Bostick & Sullivan Na2 Pt/Pd curve (Dave Hyams), BostickSullivanNa2curveMaxOD-5photoblack3.acv",
+    "acv": "BostickSullivanNa2curveMaxOD-5photoblack3.acv"
+  },
+  "ink_rgb": [
+    0,
+    0,
+    0
+  ],
+  "proof": {
+    "dark": [
+      40,
+      31,
+      25
+    ],
+    "paper": [
+      241,
+      235,
+      222
+    ]
+  },
+  "printer": {
+    "route": "Epson ET-8550 via et8550-native (720 dpi, No Color Adjustment), or any printer with colour management off",
+    "media": "PMPHOTO_HIGH",
+    "film": "inkjet transparency (Pictorico OHP TPU-100, Fixxons, Arista II...)",
+    "note": "Curve and ink colour are valid for ONE printer/ink/film/media/chemistry/light combination. Recalibrate when any of them changes."
+  },
+  "origin_settings": "B&S: Epson K3 ABW mode, toning vertical 75 / darkest, colour density 20%, max OD -5. Not reproducible on the ET-8550: starting point only until calibrated."
+}

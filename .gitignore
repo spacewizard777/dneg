@@ -1,0 +1,7 @@
+out/
+calibration/
+curves/*.acv
+*.tif
+*.prn
+__pycache__/
+.venv/

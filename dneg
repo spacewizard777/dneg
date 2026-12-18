@@ -1,0 +1,3 @@
+#!/bin/sh
+# dneg launcher: uses $DNEG_PYTHON if set (e.g. a venv), else python3
+exec "${DNEG_PYTHON:-python3}" "$(dirname "$(readlink -f "$0")")/dneg.py" "$@"

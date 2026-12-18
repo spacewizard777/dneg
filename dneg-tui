@@ -1,0 +1,123 @@
+#!/bin/bash
+# dneg-tui — guided front end for dneg (digital negatives for cyanotype, Pt/Pd, ...),
+# printing film natively on the Epson ET-8550 at 720 dpi with No Color Adjustment.
+#
+#   dneg-tui                     menu: make / print / target / palette / calibrate / show
+#   dneg-tui print NEG.tif [--process P] [--source rear|cassette2] [--yes] [--dry-run]
+#                                print an existing .neg.tif on film (pixel-exact 2x, NCA)
+set -euo pipefail
+HERE=$(dirname "$(readlink -f "$0")")
+DNEG="${DNEG:-$(command -v dneg || echo "$HERE/dneg")}"
+ET="${ET8550_DIR:-$HOME/Projects/et8550-native}"
+QUEUE="${ET8550_QUEUE:-EPSON-ET-8550-escpr2}"
+PROCDIR="${DNEG_PROCESSES:-$HERE/processes}"
+die() { echo "error: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null || die "$1 not installed"; }
+need gum; need magick
+title() { gum style --border rounded --padding "0 2" --foreground 75 "$*"; }
+view() { local v; v=$(command -v imv || command -v xdg-open || true)
+         [ -n "$v" ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && { "$v" "$@" >/dev/null 2>&1 & echo $!; } || echo ""; }
+pick_process() { ls "$PROCDIR"/*.json | xargs -n1 basename | sed 's/\.json$//' | gum choose --header "Process"; }
+proc_field() { python3 -c "import json,sys;d=json.load(open('$PROCDIR/$1.json'));print(eval(sys.argv[1]))" "$2"; }
+
+# ---------------------------------------------------------------- print a .neg.tif on film
+print_neg() {   # NEG [PROCESS] [YES] [DRY]
+  local NEG=$1 PROC=${2:-} YES=${3:-0} DRY=${4:-0} SRC=${5:-}
+  [ -f "$NEG" ] || die "no such file: $NEG"
+  local SIDE="${NEG%.neg.tif}.json"
+  if [ -z "$PROC" ] && [ -f "$SIDE" ]; then PROC=$(python3 -c "import json;print(json.load(open('$SIDE'))['process'])"); fi
+  [ -z "$PROC" ] && case $(basename "$NEG") in target-*) PROC=$(basename "$NEG" | cut -d- -f2);; esac
+  [ -z "$PROC" ] && PROC=$(pick_process)
+  local MEDIA; MEDIA=$(proc_field "$PROC" "d.get('printer',{}).get('media','PMPHOTO_HIGH')")
+  local CV; CV=$(proc_field "$PROC" "d['curve_version']")
+  # dneg pages are the full sheet at 360 ppi; map to the ET-8550 720-dpi page pixel-exactly
+  read -r W H < <(magick identify -format '%w %h\n' "$NEG")
+  local ROT=0; [ "$W" -gt "$H" ] && { ROT=90; read -r W H <<<"$H $W"; }
+  local PAPER
+  case "${W}x${H}" in 3060x3960) PAPER=Letter;; 2880x3600) PAPER=8x10;; 2977x4208|2977x4209) PAPER=A4;;
+    1440x2160) PAPER=4X6FULL;; 1800x2520) PAPER=2L;; *) die "unsupported negative size ${W}x${H} (expected a dneg page at 360 ppi)";; esac
+  read -r PW PH TOP LEFT RW RH < <(python3 -c "import sys;sys.path.insert(0,'$ET');from paper_tables import PAPERS as P;print(*P['$PAPER'][:6])")
+  local OUT="${NEG%.neg.tif}.film720.tif" JOB="${NEG%.neg.tif}.film720.prn"
+  # 2x nearest-neighbour (ink values unchanged), crop the printer's hardware margin
+  magick "$NEG" -rotate $ROT -filter point -resize 200% -crop "${RW}x${RH}+${LEFT}+${TOP}" +repage \
+         +profile '*' -depth 8 -type TrueColor "$OUT"
+  if [ -z "$SRC" ] && [ "$YES" != 1 ] && [ "$DRY" != 1 ]; then
+    SRC=$(printf '%s\n' "rear       rear paper feed (recommended for film: straight path, no pickup rollers on the coating)" "cassette2  main tray" | gum choose --header "Which tray holds the film?") || return
+    SRC=${SRC%% *}
+  fi
+  SRC=${SRC:-rear}
+  python3 "$ET/et8550_prn.py" "$OUT" -o "$JOB" --paper "$PAPER" --media "$MEDIA" --codec rhv2 --cm nca --source "$SRC" >/dev/null
+  local SUM="Negative: $NEG
+Process : $PROC ($CV)$( [[ $CV == *-cal* ]] || echo '  — NOT calibrated: Bostick & Sullivan starting curve')
+Film    : $PAPER, media $MEDIA, 720 dpi, No Color Adjustment, rotated $ROT°, source $SRC
+Job     : $JOB ($(( $(stat -c %s "$JOB") / 1048576 )) MB)"
+  echo "$SUM"
+  [ "$DRY" = 1 ] && { echo "dry run: not sent"; return; }
+  if [ "$YES" != 1 ]; then
+    local FILM SIDE
+    FILM=$(gum input --header "Which film is loaded? (e.g. Pictorico TPU-100)" --placeholder "film brand/type") || return
+    [ -n "$FILM" ] || { echo "not sent"; return; }
+    case $SRC in rear) SIDE="coated/printable side UP (toward the printer front), one sheet, edge guides snug";;
+                 *) SIDE="coated side DOWN in the cassette";; esac
+    gum confirm "Print $PAPER film ($FILM) from $SRC — $SIDE?" || { echo "not sent"; return; }
+  fi
+  lp -d "$QUEUE" -o raw -t "$(basename "$JOB")" "$JOB"
+  echo "sent. CUPS acceptance ≠ film out — check the negative (bright subject = dense, mirrored, wedge present)."
+}
+
+# ---------------------------------------------------------------- CLI mode
+if [ "${1:-}" = print ]; then
+  shift; NEG=""; P=""; Y=0; D=0; S=""
+  while [ $# -gt 0 ]; do case $1 in --process) P=$2; shift 2;; --yes) Y=1; shift;; --dry-run) D=1; shift;; --source) S=$2; shift 2;; *) NEG=$1; shift;; esac; done
+  print_neg "$NEG" "$P" "$Y" "$D" "$S"; exit
+fi
+[ $# -gt 0 ] && { sed -n 2,9p "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+
+# ---------------------------------------------------------------- TUI
+title "dneg · digital negatives → ET-8550 film (native 720 dpi)"
+ACT=$(printf '%s\n' "make       negative from a photo" "print      an existing .neg.tif on film" \
+  "target     21-step calibration negative" "palette    ink-colour (UV-blocking) test" \
+  "calibrate  new curve from a scanned contact print" "show       process profile & curve" \
+  | gum choose --header "What do you want to do?") || exit 0
+ACT=${ACT%% *}
+case $ACT in
+make)
+  PROC=$(pick_process) || exit 0
+  CV=$(proc_field "$PROC" "d['curve_version']"); [[ $CV == *-cal* ]] || gum style --foreground 214 "⚠ $PROC is uncalibrated ($CV): B&S starting curve, expect to calibrate."
+  SRC=$(gum file "${DNEG_PICTURES:-$HOME/Pictures}" --height 20) || exit 0
+  KIND=$(printf '%s\n' "auto    (detect)" "pos     finished positive (JPEG/TIFF — your edit; preferred)" \
+         "neg-raw film-negative raw (unedited straight print)" "pos-raw camera raw positive" | gum choose --header "Source kind") || exit 0; KIND=${KIND%% *}
+  PAGE=$(printf '%s\n' letter 8x10 a4 5x7 4x6 | gum choose --header "Film sheet") || exit 0
+  SIZE=$(gum input --header "Max image size in inches (blank = fit sheet)" --placeholder "e.g. 8x10") || exit 0
+  ARGS=(make "$PROC" "$SRC" --kind "$KIND" --page "$PAGE"); [ -n "$SIZE" ] && ARGS+=(--size "$SIZE")
+  OUTJSON=$(gum spin --title "Building negative…" -- "$DNEG" "${ARGS[@]}") || die "dneg make failed"
+  NEG=$(echo "$OUTJSON" | python3 -c "import json,sys;print(json.load(sys.stdin)['outputs']['negative'])")
+  BASE=${NEG%.neg.tif}
+  echo "negative: $NEG"
+  if gum confirm "Preview the negative and the intended print?" --default=true; then
+    VP=$(view "$BASE.neg-preview.jpg" "$BASE.intended.jpg")
+    gum style --faint "Check: bright subject = DENSE, shadows clear, image mirrored, wedge + label present."
+    gum confirm "Negative looks right?" || { [ -n "$VP" ] && kill "$VP" 2>/dev/null; echo "kept, not printed: $NEG"; exit 0; }
+    [ -n "$VP" ] && kill "$VP" 2>/dev/null || true
+  fi
+  gum confirm "Print it on film now?" && print_neg "$NEG" "$PROC" || echo "saved: $NEG  (later: dneg-tui print '$NEG')";;
+print)
+  NEG=$(gum file "$HERE/out" --height 20) || exit 0
+  if gum confirm "Preview first?" --default=true; then VP=$(view "$NEG"); gum confirm "Continue?" || exit 0; [ -n "$VP" ] && kill "$VP" 2>/dev/null || true; fi
+  print_neg "$NEG";;
+target)
+  PROC=$(pick_process) || exit 0
+  P=$("$DNEG" target "$PROC" | tail -1); echo "target: $P"
+  gum confirm "Print the target on film now?" && print_neg "$P" "$PROC" || true;;
+palette)
+  P=$("$DNEG" palette | tail -1); echo "palette: $P"
+  gum confirm "Print the palette on film now?" && print_neg "$P" cyanotype || true;;
+calibrate)
+  PROC=$(pick_process) || exit 0
+  SCAN=$(gum file "$HOME/Pictures" --height 20) || exit 0
+  "$DNEG" calibrate "$PROC" "$SCAN" --dry-run
+  gum style --faint "Read the overlay JPEG in calibration/$PROC/ before accepting."
+  gum confirm "Accept and write the new curve?" && "$DNEG" calibrate "$PROC" "$SCAN" || echo "not written";;
+show)
+  PROC=$(pick_process) || exit 0; "$DNEG" show "$PROC" | gum pager;;
+esac
